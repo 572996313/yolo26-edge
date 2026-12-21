@@ -1,0 +1,77 @@
+# config.yaml — 边缘程序配置（唯一配置入口，按现场修改）
+backend: "http://127.0.0.1:8080"   # ← 改成你自己的后端地址（接口见 BACKEND_API.md）
+agentId: "box-01"          # 本盒子唯一标识
+
+model:
+  # 车辆专用模型（YOLOv8s，4 类：car/motorcycle/bus/truck）
+  weights: "vehicle_yolov8s.pt"
+  device: "auto"           # auto / cpu / "0"(N卡)
+  imgsz: 640               # 俯拍小车可升 800~960
+  conf: 0.4
+  vehicleClasses: [2, 3]   # 参与检测/计数的类别编号（模型输出里的 class id）
+  agnosticNms: true              # 跨类别去重：同一目标只保留一个类别（YOLOv8 为 class-agnostic NMS）
+  classLabels:                   # 类别编号 → 画面/页面显示名（换模型只改这里）
+    0: "小车"
+    1: "摩托"
+    2: "公交"
+    3: "卡车"
+
+runtime:
+  pushInterval: 3          # 上报间隔(秒)
+  frameInterval: 0.25       # 抽帧间隔(秒)：0.5 秒/帧 → 实时预览约 2fps；再快受 CPU 限制
+  imgQuality: 70
+  drawOverlay: false        # 是否把检测框/状态画进上报图
+  tracker: "bytetrack.yaml"
+  streamPort: 8081         # 边缘端实时预览（MJPEG）端口；0 = 关闭
+  streamHost: "0.0.0.0"    # 预览服务监听地址（0.0.0.0 = 局域网可访问）
+
+# src 支持三种写法：
+#   0 / 1                 -> 本地USB摄像头 / 采集卡序号
+#   "rtsp://..."          -> 网络摄像头
+#   "video.mp4"           -> 本地视频文件（回放/演示；播放到结尾自动循环）
+cameras:
+  - id: "cam-01"
+    src: "C:/Users/57299/xwechat_files/wxid_c14q0cl7zx6922_5318/msg/file/2026-12/东门岗_20261217182503-20261217191800_1/东门岗_20261217182503-20261217191800_1.mp4"          # 真实堵车视频（Mixkit 免费素材，已采样成 2fps）
+    # src: 0                     # 现场换成你的 USB 摄像头
+    roi: null  # 可选：路面多边形
+    # 本路专属拥堵参数（覆盖下面 congestion 段里的同名项；没写的继承全局）
+    congestion:
+      mode: "stoppedCount"
+      jamCount: 6
+      slowCount: 6
+      stopRatio: 0.4
+      stopSpeed: 16
+      smoothN: 5
+      stopCount: 10
+      jamSpeed: 50
+      slowSpeed: 50
+  - id: "cam-02"
+    src: "C:/Users/57299/xwechat_files/wxid_c14q0cl7zx6922_5318/msg/file/2026-12/东门岗门口_20261221083812/东门岗门口_20261221083812/东门岗门口_20261217182503-20261217191800_1.mp4"      # 真实高速路行车视频（1280×720 / 25fps / 约 53 分钟）
+    roi: null
+    congestion:   # 本路单独标定（未写的键继承全局 congestion）
+      mode: "countAndRatio"
+      jamCount: 5
+      slowCount: 3
+      smoothN: 3
+      stopSpeed: 16
+      stopRatio: 0.4
+    # src: "rtsp://user:pwd@192.168.1.11:554/stream"
+    # 高速机位车少、速度快，判定口径完全不同 → 单独一套
+
+# 全局默认：某一路没写 congestion 时用这里的值；写了的按上面的覆盖
+congestion:
+  # 判定方式（选一种，改完立即生效）：
+  #   count          只看车数：区域内车数 >= jamCount 就算拥堵
+  #   stoppedCount   只看停着的车：停车数 >= stopCount 就算拥堵
+  #   stopRatio      只看停车占比：停车数/车辆数 >= stopRatio 就算拥堵
+  #   countAndRatio  车数 >= jamCount 且 停车占比 >= stopRatio（默认，抗误检）
+  #   avgSpeed       平均速度 <= jamSpeed 就算拥堵（车流速度口径）
+  mode: "countAndRatio"
+  jamCount: 6              # 拥堵车辆数阈值（按演示画面标定）
+  slowCount: 4             # 缓行车辆数阈值（各模式下都用它判缓行）
+  stopCount: 5             # stoppedCount 模式：停车车辆数 >= 该值判拥堵
+  stopSpeed: 16          # 停车像素速度阈值(像素/秒)；按演示画面标定（0.5s/帧 实时回放）
+  stopRatio: 0.4           # 停车占比阈值（countAndRatio / stopRatio 模式）
+  jamSpeed: 8.0            # avgSpeed 模式：平均速度 <= 该值判拥堵（像素/秒）
+  slowSpeed: 15.0          # avgSpeed 模式：平均速度 < 该值判缓行（像素/秒）
+  smoothN: 5               # 状态平滑窗口(帧)

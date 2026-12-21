@@ -1,0 +1,59 @@
+# config.coal-truck.yaml — 煤车专用模型配置（训练完成后用这份启动）
+# 用法：.venv\Scripts\python.exe edge_agent.py -c config.coal-truck.yaml
+# 说明：新模型只有 1 类 coal_truck（类别编号 0）；阈值请用 analyze 大屏按现场重新标定。
+backend: "http://127.0.0.1:8080"   # ← 改成你自己的后端地址（接口见 BACKEND_API.md）
+agentId: "box-01"          # 本盒子唯一标识
+
+model:
+  # 注意：当前是 45 张小数据 + 自动预标注的训练结果。
+  # best.pt 在极小数据集上第 1 轮就早停，置信度偏低（<0.2），演示先用 last.pt；
+  # 正式标注数据训练后，按验证集 mAP 重新选择 best.pt / last.pt。
+  weights: "runs/detect/coal_truck/weights/last.pt"
+  device: "auto"           # auto / cpu / "0"(N卡)
+  imgsz: 512               # 需与训练时 --imgsz 一致（训练脚本默认 512；若训练用了 640 改成 640）
+  conf: 0.25
+  vehicleClasses: [0]      # 参与检测/计数的类别编号（单类模型里唯一的类别）
+  agnosticNms: true              # 跨类别去重（单类模型下等价于普通 NMS）
+  classLabels:             # 类别编号 → 画面/页面显示名（换模型只改这里）
+    0: "煤车"
+
+runtime:
+  pushInterval: 3          # 上报间隔(秒)
+  frameInterval: 0.5       # 抽帧间隔(秒)：0.5 秒/帧 → 实时预览约 2fps；再快受 CPU 限制
+  imgQuality: 70
+  drawOverlay: false        # 是否把检测框/状态画进上报图
+  tracker: "bytetrack.yaml"
+  streamPort: 8081         # 边缘端实时预览（MJPEG）端口；0 = 关闭
+  streamHost: "0.0.0.0"    # 预览服务监听地址（0.0.0.0 = 局域网可访问）
+
+# src 支持三种写法：
+#   0 / 1                 -> 本地USB摄像头 / 采集卡序号
+#   "rtsp://..."          -> 网络摄像头
+#   "video.mp4"           -> 本地视频文件（回放/演示；播放到结尾自动循环）
+cameras:
+  - id: "cam-01"
+    src: "datasets/coal_truck/videos/mixkit_45815_dump-truck.mp4"   # 矿场自卸车（演示用）
+    congestion:
+      mode: "count"
+      jamCount: 2
+      slowCount: 1
+      smoothN: 3
+  - id: "cam-02"
+    src: "datasets/coal_truck/videos/mixkit_45819_dump-truck.mp4"   # 矿区道路自卸车（演示用）
+    congestion:
+      mode: "count"
+      jamCount: 2
+      slowCount: 1
+      smoothN: 3
+
+# 全局默认：某一路没写 congestion 时用这里的值；写了的按上面的覆盖
+congestion:
+  mode: "countAndRatio"
+  jamCount: 6              # 拥堵车辆数阈值（换模型后需按现场重新标定）
+  slowCount: 4             # 缓行车辆数阈值（各模式下都用它判缓行）
+  stopCount: 5             # stoppedCount 模式：停车车辆数 >= 该值判拥堵
+  stopSpeed: 16            # 停车像素速度阈值(像素/秒)
+  stopRatio: 0.4           # 停车占比阈值（countAndRatio / stopRatio 模式）
+  jamSpeed: 8.0            # avgSpeed 模式：平均速度 <= 该值判拥堵（像素/秒）
+  slowSpeed: 15.0          # avgSpeed 模式：平均速度 < 该值判缓行（像素/秒）
+  smoothN: 5               # 状态平滑窗口(帧)

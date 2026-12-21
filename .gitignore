@@ -1,0 +1,27 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# 模型权重（AGPL 路线A 对外发布时再提交）
+*.pt
+*.onnx
+*.engine
+*.xml
+*.bin
+
+# 运行数据
+data/
+runs/
+*.jpg
+
+# 煤车数据集（抽帧/预标注/整理产物，体积大且可重新生成）
+datasets/coal_truck/raw/
+datasets/coal_truck/prelabel/
+datasets/coal_truck/videos/
+datasets/coal_truck/images/
+datasets/coal_truck/labels/
+datasets/coal_truck/*.zip
+
+# 演示素材（Mixkit 免费使用，但不可二次分发视频文件）
+demo-*.mp4

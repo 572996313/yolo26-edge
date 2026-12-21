@@ -1,0 +1,7 @@
+# 煤车检测数据集（单类）—— 由 tools/split_dataset.py 生成
+path: ./datasets/coal_truck
+train: images/train
+val: images/val
+
+names:
+  0: coal_truck
