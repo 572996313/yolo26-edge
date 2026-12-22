@@ -676,6 +676,8 @@ def _analyze_clip(store, session_id, session, clip_path, clip_probe):
                     "stopped": detail.get("stopped"),
                     "ratio": detail.get("ratio"),
                     "avgSpeed": detail.get("avgSpeed"),
+                    "maxDwellSec": detail.get("maxDwellSec"),
+                    "longStayCount": detail.get("longStayCount"),
                     "inferMs": round(infer_ms, 1),
                     "speeds": speeds,
                 })
@@ -721,6 +723,8 @@ def _analyze_clip(store, session_id, session, clip_path, clip_probe):
     count_values = []
     ratio_values = []
     speed_values = []
+    dwell_values = []
+    long_stay_frames = 0
     for item in frames_index:
         status = item.get("status")
         if status in counts:
@@ -731,6 +735,10 @@ def _analyze_clip(store, session_id, session, clip_path, clip_probe):
         ratio_values.append(float(item.get("ratio") or 0))
         if item.get("avgSpeed") is not None:
             speed_values.append(float(item["avgSpeed"]))
+        if item.get("maxDwellSec") is not None:
+            dwell_values.append(float(item["maxDwellSec"]))
+        if (item.get("longStayCount") or 0) > 0:
+            long_stay_frames += 1
     span = (frames_index[-1]["srcT"] - frames_index[0]["srcT"]
             if len(frames_index) > 1 else 0.0)
     summary = {
@@ -747,6 +755,8 @@ def _analyze_clip(store, session_id, session, clip_path, clip_probe):
         "speedMin": min(speed_values) if speed_values else None,
         "speedMax": max(speed_values) if speed_values else None,
         "speedAvg": round(sum(speed_values) / len(speed_values), 1) if speed_values else None,
+        "maxDwellSec": max(dwell_values) if dwell_values else None,
+        "longStayFrames": long_stay_frames,
     }
     _write_json_atomic(index_path, frames_index)
     _update_session(

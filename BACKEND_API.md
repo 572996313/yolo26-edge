@@ -80,7 +80,8 @@
       "congestion": {
         "mode": "countAndRatio", "jamCount": 6, "slowCount": 4,
         "stopCount": 5, "stopSpeed": 16.0, "stopRatio": 0.4,
-        "jamSpeed": 8.0, "slowSpeed": 15.0, "smoothN": 5
+        "jamSpeed": 8.0, "slowSpeed": 15.0, "smoothN": 5, "staySeconds": 60,
+        "dwellMovePx": 8, "dwellConfirmFrames": 3, "dwellMissingSec": 2.0
       }
     },
     {
@@ -93,7 +94,7 @@
   "congestion": {
     "mode": "countAndRatio", "jamCount": 6, "slowCount": 4,
     "stopCount": 5, "stopSpeed": 16.0, "stopRatio": 0.4,
-    "jamSpeed": 8.0, "slowSpeed": 15.0, "smoothN": 5
+    "jamSpeed": 8.0, "slowSpeed": 15.0, "smoothN": 5, "staySeconds": 60
   },
   "streamPort": 8081,
   "ts": 1797650359000
@@ -132,6 +133,10 @@
   "status": "拥堵",
   "carCount": 8,
   "stopRatio": 0.5,
+  "maxDwellSec": 73.5,
+  "longStayVehicles": [
+    { "id": 12, "dwellSec": 73.5, "box": [412.0, 305.5, 488.0, 352.0] }
+  ],
   "inferMs": 180.4,
   "image": "/9j/4AAQSkZJRgABAQAAAQABAAD..."
 }
@@ -145,6 +150,8 @@
 | `status` | string | `畅通` / `缓行` / `拥堵` |
 | `carCount` | int | 画面内车辆数（已按 ROI 过滤） |
 | `stopRatio` | double | 停车占比 0~1（速度低于阈值的车占全部车的比例） |
+| `maxDwellSec` | double | 画面内（ROI 内）静止车辆的最长停留秒数，没有则为 `0` |
+| `longStayVehicles` | array | 停留时长 ≥ `congestion.staySeconds` 的车辆，按停留从久到短，最多 5 辆：`[{id, dwellSec, box}]`；没有则为 `[]` |
 | `inferMs` | double | 边缘端单帧推理耗时（毫秒），用于监控盒子性能 |
 | `image` | string | base64 JPEG（可空：`drawOverlay: false` 或编码失败时） |
 
@@ -156,6 +163,7 @@
 4. 追加历史点 `(timestamp, status, carCount, stopRatio)`，用于趋势图（建议每路保留 240~1000 点）
 5. **状态跃迁告警**：`prevStatus != "拥堵" && status == "拥堵"` 时记一条告警（带这张抓拍图），避免每 3 秒重复告警
 6. 更新该摄像头「最后上报时间」，用于判在线
+7. **长时间停留判断由后端决定**：边缘端只上报每辆车的停留秒数（`maxDwellSec` / `longStayVehicles`），`congestion.staySeconds` 只是边缘上报的参考阈值。后端可据此结合业务规则（如门口岗亭/装卸属正常停车）决定是否判定为异常停留、告警阈值取多少、如何去重升级；`longStayVehicles[].id` 是跟踪 ID，盒子重启/断流重连后会重新编号，建议后端按 `cameraId + id + 连续帧` 做连续告警去重
 
 状态跃迁参考逻辑（伪代码）：
 
@@ -310,6 +318,8 @@ public class FrameDto {
     public String status;      // 畅通 / 缓行 / 拥堵
     public Integer carCount;
     public Double stopRatio;
+    public Double maxDwellSec;
+    public List<Map<String, Object>> longStayVehicles;  // [{id, dwellSec, box}]
     public Double inferMs;
     public String image;       // base64 JPEG，无 data: 前缀
 }

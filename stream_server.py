@@ -72,14 +72,18 @@ CONGESTION_FIELDS = {
     "jamSpeed": ("拥堵平均速度", "像素/秒", "区域内平均车速低于这个值算拥堵"),
     "slowSpeed": ("缓行平均速度", "像素/秒", "平均车速低于这个值算缓行"),
     "smoothN": ("状态平滑窗口", "帧", "最近 N 帧投票决定最终状态，越大越稳但反应越慢"),
+    "staySeconds": ("长时间停留阈值", "秒", "同一辆车静止超过这个时长记入 longStayVehicles 上报给后端判断，不改变拥堵状态；0 = 不判定"),
+    "dwellMovePx": ("停留容忍半径", "像素", "框中心偏离锚点不超过这个距离算原地抖动，不重置停留计时；实际半径取 max(该值, 框宽×5%)"),
+    "dwellConfirmFrames": ("停留移动确认帧数", "帧", "连续多少帧偏离超过容忍半径才确认真的开走并重置计时，防止单帧抖动清零"),
+    "dwellMissingSec": ("跟踪丢失宽限", "秒", "目标漏检/遮挡不超过这个时长，重新出现后继续原来的停留计时"),
 }
 
 MODE_FIELDS = {
-    "count": ["jamCount", "slowCount", "smoothN"],
-    "stoppedCount": ["stopCount", "stopSpeed", "slowCount", "smoothN"],
-    "stopRatio": ["stopRatio", "stopSpeed", "slowCount", "smoothN"],
-    "countAndRatio": ["jamCount", "stopRatio", "stopSpeed", "slowCount", "smoothN"],
-    "avgSpeed": ["jamSpeed", "slowSpeed", "smoothN"],
+    "count": ["jamCount", "slowCount", "smoothN", "staySeconds", "dwellMovePx", "dwellConfirmFrames", "dwellMissingSec"],
+    "stoppedCount": ["stopCount", "stopSpeed", "slowCount", "smoothN", "staySeconds", "dwellMovePx", "dwellConfirmFrames", "dwellMissingSec"],
+    "stopRatio": ["stopRatio", "stopSpeed", "slowCount", "smoothN", "staySeconds", "dwellMovePx", "dwellConfirmFrames", "dwellMissingSec"],
+    "countAndRatio": ["jamCount", "stopRatio", "stopSpeed", "slowCount", "smoothN", "staySeconds", "dwellMovePx", "dwellConfirmFrames", "dwellMissingSec"],
+    "avgSpeed": ["jamSpeed", "slowSpeed", "smoothN", "staySeconds", "dwellMovePx", "dwellConfirmFrames", "dwellMissingSec"],
 }
 
 # 每种模式一句话解释：为什么这些参数就够了
@@ -694,26 +698,32 @@ ANALYZE_JS = """
     return cn || String(name);
   }
 
-  function renderVehicles(vehicles, classLabels, classNames) {
+  function renderVehicles(vehicles, classLabels, classNames, thresholds) {
     var body = document.getElementById("veh-body");
     if (!body) { return; }
     if (!vehicles || vehicles.length === 0) {
-      body.innerHTML = "<tr><td colspan='9' class='hint'>本帧没有检出车辆</td></tr>";
+      body.innerHTML = "<tr><td colspan='10' class='hint'>本帧没有检出车辆</td></tr>";
       return;
     }
+    var staySeconds = (thresholds && thresholds.staySeconds) || 0;
     var out = "";
     for (var i = 0; i < vehicles.length; i++) {
       var v = vehicles[i];
       var rowCls = v.counted ? (v.stopped ? "stop" : "") : "outside";
+      var dwellKnown = v.dwellSec !== null && v.dwellSec !== undefined;
+      var isLongStay = staySeconds > 0 && v.counted && dwellKnown && v.dwellSec >= staySeconds;
+      if (isLongStay) { rowCls = (rowCls ? rowCls + " " : "") + "longstay"; }
       var stopText = v.stopped === null || v.stopped === undefined
         ? "新目标" : (v.stopped ? "是" : "否");
       var clsText = classNameCn(classLabels, classNames, v.cls);
+      var dwellText = dwellKnown ? numberOr(v.dwellSec, 1) : "—";
       out += "<tr class='" + rowCls + "'>"
         + "<td class='mono'>" + (v.id >= 0 ? "#" + v.id : "无") + "</td>"
         + "<td>" + clsText + "</td>"
         + "<td class='mono'>" + numberOr(v.speed, 1) + "</td>"
         + "<td class='mono'>" + numberOr(v.disp, 1) + "</td>"
         + "<td class='mono'>" + numberOr(v.dt, 2) + "</td>"
+        + "<td class='mono" + (isLongStay ? " dwell-long" : "") + "'>" + dwellText + "</td>"
         + "<td>" + stopText + "</td>"
         + "<td>" + (v.inRoi ? "内" : "外") + "</td>"
         + "<td>" + (v.counted ? "计入" : "—") + "</td>"
@@ -869,11 +879,19 @@ ANALYZE_JS = """
         (meta.avgSpeed === null || meta.avgSpeed === undefined ? "-" : roundInt(meta.avgSpeed))
         + " / " + (meta.maxSpeed === null || meta.maxSpeed === undefined ? "-" : roundInt(meta.maxSpeed)));
     txt("k-infer", meta.inferMs === undefined ? "-" : meta.inferMs);
+    var staySeconds = thresholds.staySeconds || 0;
+    var maxDwell = meta.maxDwellSec === null || meta.maxDwellSec === undefined
+      ? 0 : meta.maxDwellSec;
+    var longStayText = staySeconds > 0
+      ? ("长停阈值 " + numberOr(staySeconds, 0) + " 秒，超阈值 "
+         + (meta.longStayCount || 0) + " 辆")
+      : "未启用长停判定（staySeconds=0）";
     txt("k-extra", "检测区域外跳过 " + (meta.inRoiSkipped || 0) + " 辆 · 计入 "
         + cnt + " 辆 · 判定停车 " + (meta.stopped || 0) + " 辆 · 最慢 "
-        + numberOr(meta.minSpeed, 1) + " 像素/秒");
+        + numberOr(meta.minSpeed, 1) + " 像素/秒 · 最久停留 "
+        + numberOr(maxDwell, 1) + " 秒（" + longStayText + "）");
 
-    renderVehicles(vehicles, meta.classLabels, meta.classNames);
+    renderVehicles(vehicles, meta.classLabels, meta.classNames, thresholds);
 
     var counts = [];
     var ratios = [];
@@ -1434,6 +1452,8 @@ canvas.spark{width:100%;height:62px;display:block}
 table.compact td,table.compact th{padding:5px 8px;font-size:12px}
 tr.stop td{background:rgba(255,93,87,.10)}
 tr.outside td{color:#6b7b8d}
+tr.longstay td{background:rgba(255,93,87,.22);font-weight:700}
+.dwell-long{color:#ff5d57;font-weight:700}
 .mono{font-family:"SF Mono",Consolas,monospace}
 .hint{color:var(--muted);font-size:12px}
 .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);margin-top:8px}
@@ -1525,10 +1545,11 @@ tr.outside td{color:#6b7b8d}
         "</div>"
         "<div class='card' style='padding:14px 16px'>"
         "<h2>每辆车明细</h2>"
-        "<div class='desc'>速度 = 中心点两帧位移 / 时间差；「新目标」表示本帧刚出现、还没有速度</div>"
+        "<div class='desc'>速度 = 中心点两帧位移 / 时间差；「新目标」表示本帧刚出现、还没有速度；"
+        "停留 = 同一跟踪 ID 连续静止的秒数（框中心在容忍半径内抖动不重置，连续多帧超出半径才确认移动；超过长停阈值会标红）</div>"
         "<table class='compact'><thead><tr><th>编号</th><th>类别</th><th>速度（像素/秒）</th><th>位移（像素）</th>"
-        "<th>耗时（秒）</th><th>停车</th><th>区域</th><th>计入</th><th>中心点</th></tr></thead>"
-        "<tbody id='veh-body'><tr><td colspan='9' class='hint'>等待数据…</td></tr></tbody></table>"
+        "<th>耗时（秒）</th><th>停留（秒）</th><th>停车</th><th>区域</th><th>计入</th><th>中心点</th></tr></thead>"
+        "<tbody id='veh-body'><tr><td colspan='10' class='hint'>等待数据…</td></tr></tbody></table>"
         "</div>"
         "<div class='foot' id='foot'>—</div>"
         "</div>"

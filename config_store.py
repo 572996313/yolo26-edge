@@ -41,6 +41,10 @@ LIVE_KEYS = {
     "congestion.jamSpeed",
     "congestion.slowSpeed",
     "congestion.smoothN",
+    "congestion.staySeconds",
+    "congestion.dwellMovePx",
+    "congestion.dwellConfirmFrames",
+    "congestion.dwellMissingSec",
 }
 
 # 支持在设置页面里改的字段（白名单，防止误写）
@@ -81,6 +85,10 @@ FIELD_META = {
     "congestion.jamSpeed": {"type": "float", "min": 0.0, "max": 200.0, "step": 0.5},
     "congestion.slowSpeed": {"type": "float", "min": 0.0, "max": 200.0, "step": 0.5},
     "congestion.smoothN": {"type": "int", "min": 1, "max": 60, "step": 1},
+    "congestion.staySeconds": {"type": "float", "min": 0.0, "max": 86400.0, "step": 1.0},
+    "congestion.dwellMovePx": {"type": "float", "min": 0.0, "max": 100.0, "step": 1.0},
+    "congestion.dwellConfirmFrames": {"type": "int", "min": 1, "max": 30, "step": 1},
+    "congestion.dwellMissingSec": {"type": "float", "min": 0.0, "max": 60.0, "step": 0.5},
 }
 
 
@@ -139,6 +147,10 @@ CONGESTION_KEYS = (
     "jamSpeed",
     "slowSpeed",
     "smoothN",
+    "staySeconds",
+    "dwellMovePx",
+    "dwellConfirmFrames",
+    "dwellMissingSec",
 )
 
 

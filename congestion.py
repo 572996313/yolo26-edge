@@ -36,13 +36,19 @@ MODE_LABELS = {
 class CongestionDetector:
     """基于车辆数 / 停车数 / 停车占比 / 平均速度的拥堵判定器"""
 
+    _DWELL_SIZE_RATIO = 0.05   # 静止容忍半径 = max(dwellMovePx, 框宽 × 该比例)
+
     def __init__(self, roi_polygon=None,
                  smooth_n=5,
                  mode=DEFAULT_MODE,
                  jam_count=15, slow_count=8,
                  stop_count=8,
                  stop_speed=3.0, stop_ratio=0.6,
-                 jam_speed=6.0, slow_speed=12.0):
+                 jam_speed=6.0, slow_speed=12.0,
+                 stay_seconds=60.0,
+                 dwell_move_px=8.0,
+                 dwell_confirm_frames=3,
+                 dwell_missing_sec=2.0):
         self.roi = roi_polygon            # [(x,y),...] 或 None=全画面
         self.smooth_n = max(int(smooth_n), 1)   # 状态平滑窗口(帧)
         self.mode = mode if mode in MODE_CHOICES else DEFAULT_MODE
@@ -53,8 +59,23 @@ class CongestionDetector:
         self.stop_ratio = stop_ratio      # 停车占比阈值
         self.jam_speed = jam_speed        # 拥堵平均速度上限（avgSpeed 模式，像素/秒）
         self.slow_speed = slow_speed      # 缓行平均速度上限（avgSpeed 模式，像素/秒）
+        self.stay_seconds = max(float(stay_seconds or 0.0), 0.0)  # 长时间停留阈值(秒)，0=不判定
+        try:
+            self.dwell_move_px = max(float(dwell_move_px), 0.0)
+        except (TypeError, ValueError):
+            self.dwell_move_px = 8.0
+        try:
+            self.dwell_confirm_frames = max(int(dwell_confirm_frames), 1)
+        except (TypeError, ValueError):
+            self.dwell_confirm_frames = 3
+        try:
+            self.dwell_missing_sec = max(float(dwell_missing_sec), 0.0)
+        except (TypeError, ValueError):
+            self.dwell_missing_sec = 2.0
         self._hist = []                   # 最近 N 帧原始状态
         self._prev_centers = {}           # track_id -> (cx, cy, ts)
+        self._stay_state = {}             # track_id -> 停留状态（锚点 / 静止起点 / 连续越界帧数 / 最后出现时间）
+        self._stay_missing_frames = 2     # 兼容旧属性：漏检宽限已改为按时间 dwell_missing_sec
         self._roi_arr = None
         if roi_polygon:
             self._roi_arr = np.array(roi_polygon, np.float32)
@@ -74,7 +95,11 @@ class CongestionDetector:
                    stop_speed=cfg.get("stopSpeed", 3.0),
                    stop_ratio=cfg.get("stopRatio", 0.6),
                    jam_speed=cfg.get("jamSpeed", 6.0),
-                   slow_speed=cfg.get("slowSpeed", 12.0))
+                   slow_speed=cfg.get("slowSpeed", 12.0),
+                   stay_seconds=cfg.get("staySeconds", 60.0),
+                   dwell_move_px=cfg.get("dwellMovePx", 8.0),
+                   dwell_confirm_frames=cfg.get("dwellConfirmFrames", 3),
+                   dwell_missing_sec=cfg.get("dwellMissingSec", 2.0))
 
     def apply_config(self, cfg):
         """热更新阈值（设置页面保存后调用），不影响已有跟踪状态"""
@@ -89,7 +114,29 @@ class CongestionDetector:
         self.stop_ratio = cfg.get("stopRatio", self.stop_ratio)
         self.jam_speed = cfg.get("jamSpeed", self.jam_speed)
         self.slow_speed = cfg.get("slowSpeed", self.slow_speed)
+        try:
+            self.stay_seconds = max(float(cfg.get("staySeconds", self.stay_seconds)), 0.0)
+        except (TypeError, ValueError):
+            pass
+        try:
+            self.dwell_move_px = max(float(cfg.get("dwellMovePx", self.dwell_move_px)), 0.0)
+        except (TypeError, ValueError):
+            pass
+        try:
+            self.dwell_confirm_frames = max(int(cfg.get("dwellConfirmFrames", self.dwell_confirm_frames)), 1)
+        except (TypeError, ValueError):
+            pass
+        try:
+            self.dwell_missing_sec = max(float(cfg.get("dwellMissingSec", self.dwell_missing_sec)), 0.0)
+        except (TypeError, ValueError):
+            pass
         self._hist = self._hist[-self.smooth_n:]
+
+    def reset_tracking(self):
+        """清空跟踪相关状态：数据源重开/视频循环时调用，避免旧 ID 的停留计时串到新画面"""
+        self._prev_centers = {}
+        self._stay_state = {}
+        self._hist = []
 
     def apply_roi(self, roi_polygon):
         """热更新检测区域（ROI），None=全画面；不重置跟踪状态"""
@@ -115,6 +162,10 @@ class CongestionDetector:
             "jamSpeed": self.jam_speed,
             "slowSpeed": self.slow_speed,
             "smoothN": self.smooth_n,
+            "staySeconds": self.stay_seconds,
+            "dwellMovePx": self.dwell_move_px,
+            "dwellConfirmFrames": self.dwell_confirm_frames,
+            "dwellMissingSec": self.dwell_missing_sec,
         }
 
     def decide(self, cnt, stopped, ratio, avg_speed):
@@ -184,6 +235,7 @@ class CongestionDetector:
             dt = None
             is_stopped = None
             prev_center = None
+            dwell_sec = None
             if tid >= 0:
                 cur_centers[tid] = (cx, cy, now)
                 prev = self._prev_centers.get(tid)
@@ -195,6 +247,52 @@ class CongestionDetector:
                     speed = disp / dt
                     is_stopped = speed < self.stop_speed
 
+                stay = self._stay_state.get(tid)
+                if stay is not None and (now - stay.get("last_seen", now)) > self.dwell_missing_sec:
+                    stay = None
+                stationary_since = stay.get("stationary_since") if stay is not None else None
+                anchor = stay.get("anchor") if stay is not None else None
+                anchor_box_w = stay.get("anchor_box_w") if stay is not None else None
+                moving_streak = int(stay.get("moving_streak", 0)) if stay is not None else 0
+
+                if stationary_since is not None and anchor is not None:
+                    # 锚点位移 + 容忍半径：框中心在半径内抖动不算移动，连续越界才确认开走
+                    anchor_dist = float(((cx - anchor[0]) ** 2 + (cy - anchor[1]) ** 2) ** 0.5)
+                    tolerance = max(
+                        self.dwell_move_px,
+                        (anchor_box_w or max(x2 - x1, 1.0)) * self._DWELL_SIZE_RATIO,
+                    )
+                    if anchor_dist <= tolerance:
+                        moving_streak = 0
+                    else:
+                        moving_streak += 1
+                        if moving_streak >= self.dwell_confirm_frames:
+                            stationary_since = None
+                            anchor = None
+                            anchor_box_w = None
+                            moving_streak = 0
+                else:
+                    moving_streak = 0
+                    if is_stopped is True:
+                        # 确认静止：静止起点取上一帧时刻，锚点记当前位置
+                        stationary_since = (now - dt) if dt is not None else now
+                        anchor = (cx, cy)
+                        anchor_box_w = max(x2 - x1, 1.0)
+                    else:
+                        stationary_since = None
+                        anchor = None
+                        anchor_box_w = None
+
+                if stationary_since is not None:
+                    dwell_sec = max(now - stationary_since, 0.0)
+                self._stay_state[tid] = {
+                    "stationary_since": stationary_since,
+                    "anchor": anchor,
+                    "anchor_box_w": anchor_box_w,
+                    "moving_streak": moving_streak,
+                    "last_seen": now,
+                }
+
             record = {
                 "id": tid, "cls": cls_id,
                 "box": [round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)],
@@ -204,6 +302,7 @@ class CongestionDetector:
                 "speed": None if speed is None else round(speed, 2),
                 "disp": None if disp is None else round(disp, 2),
                 "dt": None if dt is None else round(dt, 3),
+                "dwellSec": None if dwell_sec is None else round(dwell_sec, 1),
                 "stopped": is_stopped, "inRoi": bool(inside), "counted": bool(inside),
             }
 
@@ -219,6 +318,14 @@ class CongestionDetector:
             vehicles.append(record)
 
         self._prev_centers = cur_centers
+
+        # 丢弃超过宽限时间没再出现的跟踪目标，避免旧 ID 的停留计时残留/串号
+        stale_ids = [
+            stay_tid for stay_tid, stay_state in self._stay_state.items()
+            if now - stay_state.get("last_seen", now) > self.dwell_missing_sec
+        ]
+        for stay_tid in stale_ids:
+            del self._stay_state[stay_tid]
 
         ratio = stopped / max(cnt, 1)
         in_roi_speeds = [v["speed"] for v in vehicles
@@ -238,6 +345,29 @@ class CongestionDetector:
         tracked = sum(1 for v in vehicles if v["id"] >= 0)
         tracked_in_roi = sum(1 for v in vehicles if v["id"] >= 0 and v["inRoi"])
         speeds = in_roi_speeds
+
+        # 长时间停留：只统计 ROI 内、已静止的车；只作为证据上报，不改变三值拥堵状态
+        counted_dwells = [
+            v["dwellSec"] for v in vehicles
+            if v["counted"] and v.get("dwellSec") is not None
+        ]
+        max_dwell_sec = max(counted_dwells) if counted_dwells else 0.0
+        long_stay = []
+        if self.stay_seconds > 0:
+            long_stay = [
+                v for v in vehicles
+                if v["counted"] and v.get("dwellSec") is not None
+                and v["dwellSec"] >= self.stay_seconds
+            ]
+            long_stay.sort(key=lambda item: item["dwellSec"], reverse=True)
+        long_stay_vehicles = [
+            {
+                "id": v["id"], "cls": v["cls"], "dwellSec": v["dwellSec"],
+                "box": v["box"], "cx": v["cx"], "cy": v["cy"],
+            }
+            for v in long_stay
+        ]
+
         detail = {
             "ts": int(now * 1000),
             "frame": self.frame_index,
@@ -254,6 +384,9 @@ class CongestionDetector:
             "avgSpeed": round(sum(speeds) / len(speeds), 2) if speeds else None,
             "maxSpeed": round(max(speeds), 2) if speeds else None,
             "minSpeed": round(min(speeds), 2) if speeds else None,
+            "maxDwellSec": round(float(max_dwell_sec), 1),
+            "longStayCount": len(long_stay_vehicles),
+            "longStayVehicles": long_stay_vehicles,
             "smoothWindow": list(self._hist),
             "smoothVotes": votes,
             "smoothN": self.smooth_n,

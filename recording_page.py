@@ -26,6 +26,8 @@ RECORDING_CSS = """
 table.compact td,table.compact th{padding:5px 8px;font-size:12px}
 tr.stop td{background:rgba(255,93,87,.10)}
 tr.outside td{color:#6b7b8d}
+tr.longstay td{background:rgba(255,93,87,.20);font-weight:700}
+.dwell-long{color:#ff5d57;font-weight:700}
 .rec-video{width:100%;max-height:430px;display:block;border-radius:8px;background:#05080c;margin-bottom:10px}
 .rec-toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
 .rec-toolbar .btn{padding:5px 10px;font-size:12px}
@@ -290,6 +292,10 @@ RECORDING_JS = r"""
     var cntAvg = summary.cntAvg === null || summary.cntAvg === undefined ? "—" : summary.cntAvg;
     var ratioAvg = summary.ratioAvg === null || summary.ratioAvg === undefined
       ? 0 : roundInt(summary.ratioAvg * 100);
+    var dwellText = (summary.maxDwellSec === null || summary.maxDwellSec === undefined)
+      ? "" : (" · 最久停留 " + numberOr(summary.maxDwellSec, 1) + " 秒"
+        + ((summary.longStayFrames || 0) > 0
+          ? "（长停出现 " + summary.longStayFrames + " 帧）" : ""));
     return formatTime(session.startSec) + " ~ " + formatTime(session.endSec)
       + " · 共 " + (summary.frameCount || 0) + " 帧 / " + roundInt(summary.durationSec || 0) + " 秒"
       + " · 畅通 " + (counts["畅通"] || 0) + " / 缓行 " + (counts["缓行"] || 0)
@@ -297,7 +303,7 @@ RECORDING_JS = r"""
       + " · 车辆 " + cntMin + "~" + cntMax + "（平均 " + cntAvg + "）"
       + " · 停车占比 " + roundInt((summary.ratioMin || 0) * 100) + "%~"
       + roundInt((summary.ratioMax || 0) * 100) + "%（平均 " + ratioAvg + "%）"
-      + " · " + speedText + " · 原始≠平滑 " + (summary.rawDiff || 0) + " 帧";
+      + " · " + speedText + dwellText + " · 原始≠平滑 " + (summary.rawDiff || 0) + " 帧";
   }
 
   function renderSessionHeader(session) {
@@ -406,8 +412,11 @@ RECORDING_JS = r"""
     txt("rec-ratio", roundInt((frame.ratio || 0) * 100) + "%");
     txt("rec-speed", frame.avgSpeed === null || frame.avgSpeed === undefined
       ? "—" : roundInt(frame.avgSpeed) + "像素/秒");
+    var dwellNote = (frame.maxDwellSec === null || frame.maxDwellSec === undefined)
+      ? "" : (" · 最久停留 " + numberOr(frame.maxDwellSec, 1) + " 秒"
+        + ((frame.longStayCount || 0) > 0 ? "（长停 " + frame.longStayCount + " 辆）" : ""));
     txt("rec-state", "本帧：车辆 " + (frame.cnt || 0) + " 辆 · 停着 " + (frame.stopped || 0)
-      + " 辆 · 停车占比 " + roundInt((frame.ratio || 0) * 100) + "%");
+      + " 辆 · 停车占比 " + roundInt((frame.ratio || 0) * 100) + "%" + dwellNote);
     loadFrameDetail(activeSession.id, frame.seq);
     runTry();
   }
@@ -434,7 +443,7 @@ RECORDING_JS = r"""
     if (!data || !data.ok) {
       activeVehicles = [];
       selectedVehicleKey = "";
-      body.innerHTML = "<tr><td colspan='7' class='hint'>读取这一帧明细失败</td></tr>";
+      body.innerHTML = "<tr><td colspan='8' class='hint'>读取这一帧明细失败</td></tr>";
       renderHighlight();
       return;
     }
@@ -442,13 +451,15 @@ RECORDING_JS = r"""
     activeVehicles = vehicles;
     if (!vehicles.length) {
       selectedVehicleKey = "";
-      body.innerHTML = "<tr><td colspan='7' class='hint'>这一帧没有检出车辆</td></tr>";
+      body.innerHTML = "<tr><td colspan='8' class='hint'>这一帧没有检出车辆</td></tr>";
       renderHighlight();
       return;
     }
     var meta = data.meta || {};
     var classNames = meta.classNames || {};
     var classLabels = meta.classLabels || {};
+    var thresholds = meta.thresholds || {};
+    var staySeconds = thresholds.staySeconds || 0;
     activeClassNames = classNames;
     activeClassLabels = classLabels;
     var selectedStillExists = false;
@@ -460,7 +471,11 @@ RECORDING_JS = r"""
       if (isSelected) { selectedStillExists = true; }
       var stopText = v.stopped === null || v.stopped === undefined
         ? "—" : (v.stopped ? "是" : "否");
+      var dwellKnown = v.dwellSec !== null && v.dwellSec !== undefined;
+      var isLongStay = staySeconds > 0 && v.counted && dwellKnown && v.dwellSec >= staySeconds;
+      var dwellText = dwellKnown ? numberOr(v.dwellSec, 1) : "—";
       var rowClass = (v.counted ? (v.stopped ? "stop" : "") : "outside");
+      if (isLongStay) { rowClass = (rowClass ? rowClass + " " : "") + "longstay"; }
       if (isSelected) { rowClass = (rowClass ? rowClass + " " : "") + "selected"; }
       var box = v.box || [0, 0, 0, 0];
       var centerText = "(" + numberOr(v.cx, 0) + ", " + numberOr(v.cy, 0) + ")";
@@ -470,6 +485,7 @@ RECORDING_JS = r"""
         + "<td class='mono' title='检测框 [" + box.join(", ") + "]'>" + centerText + "</td>"
         + "<td class='mono'>" + numberOr(v.speed, 1) + "</td>"
         + "<td class='mono'>" + numberOr(v.disp, 1) + "</td>"
+        + "<td class='mono" + (isLongStay ? " dwell-long" : "") + "'>" + dwellText + "</td>"
         + "<td>" + stopText + "</td>"
         + "<td>" + (v.counted ? "计入" : "—") + "</td>"
         + "</tr>";
@@ -532,9 +548,13 @@ RECORDING_JS = r"""
     var fontSize = isSelected
       ? Math.max(14, Math.round(frameWidth / 32))
       : Math.max(11, Math.round(frameWidth / 46));
+    var dwellSuffix = "";
+    if (vehicle.stopped && vehicle.dwellSec !== null && vehicle.dwellSec !== undefined) {
+      dwellSuffix = " 停" + numberOr(vehicle.dwellSec, 0) + "秒";
+    }
     var tagText = isSelected
-      ? (idText + " " + clsLabel + "  中心(" + roundInt(cx) + "," + roundInt(cy) + ")")
-      : idText;
+      ? (idText + " " + clsLabel + "  中心(" + roundInt(cx) + "," + roundInt(cy) + ")" + dwellSuffix)
+      : (idText + dwellSuffix);
     var pad = Math.max(2, Math.round(fontSize * 0.35));
     var tagWidth = Math.min(frameWidth - 4, tagText.length * fontSize * 0.72 + pad * 2);
     var tagHeight = fontSize * 1.55;
@@ -596,9 +616,12 @@ RECORDING_JS = r"""
     if (cy !== cy) { cy = (Number(box[1]) + Number(box[3])) / 2; }
     var idText = selected.id >= 0 ? ("#" + selected.id) : "无编号";
     var clsLabel = classNameCn(activeClassLabels, activeClassNames, selected.cls);
+    var dwellText = (selected.dwellSec === null || selected.dwellSec === undefined)
+      ? "" : (" · 停留 " + numberOr(selected.dwellSec, 1) + " 秒");
     info.textContent = "已高亮 " + idText + " " + clsLabel
       + " · 中心 (" + roundInt(cx) + ", " + roundInt(cy) + ")"
       + " · 检测框 [" + roundInt(box[0]) + ", " + roundInt(box[1]) + ", " + roundInt(box[2]) + ", " + roundInt(box[3]) + "]"
+      + dwellText
       + "（画面 " + frameWidth + "×" + frameHeight + " 像素）· 再点一次取消";
   }
 
@@ -1191,8 +1214,8 @@ def render_recording_page(store, camera_id=""):
       </div>
       <div class="hint" id="rec-state">—</div>
       <table class="compact" style="margin-top:8px">
-        <thead><tr><th>编号</th><th>类别</th><th>中心坐标</th><th>速度</th><th>位移</th><th>停车</th><th>计入</th></tr></thead>
-        <tbody id="rec-veh"><tr><td colspan="7" class="hint">选中一帧后显示</td></tr></tbody>
+        <thead><tr><th>编号</th><th>类别</th><th>中心坐标</th><th>速度</th><th>位移</th><th>停留（秒）</th><th>停车</th><th>计入</th></tr></thead>
+        <tbody id="rec-veh"><tr><td colspan="8" class="hint">选中一帧后显示</td></tr></tbody>
       </table>
     </div>
   </div>

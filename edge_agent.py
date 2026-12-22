@@ -257,6 +257,7 @@ class CameraWorker(threading.Thread):
             self.model.predictor = None   # 重开数据源时清掉旧跟踪状态（视频循环/断流重连）
         except Exception:
             pass
+        self.detector.reset_tracking()     # 跟踪 ID 会从头编号，停留计时必须一起清掉
         try:
             cap = cv2.VideoCapture(self.src_val)
         except Exception as e:
@@ -419,7 +420,11 @@ class CameraWorker(threading.Thread):
                     if v.get("disp") is not None:
                         parts.append(f"移{v['disp']:.1f}")
                     if stopped:
-                        parts.append("停")
+                        dwell = v.get("dwellSec")
+                        if dwell is not None and dwell >= 1:
+                            parts.append(f"停{dwell:.0f}秒")
+                        else:
+                            parts.append("停")
                 else:
                     parts.append("新目标")
                 label = " ".join(parts)
@@ -484,11 +489,22 @@ class CameraWorker(threading.Thread):
             "status": detail["status"],
             "carCount": int(detail["cnt"]),
             "stopRatio": round(float(detail["ratio"]), 2),
+            "maxDwellSec": round(float(detail.get("maxDwellSec") or 0.0), 1),
+            "longStayVehicles": [
+                {
+                    "id": int(item.get("id", -1)),
+                    "dwellSec": round(float(item.get("dwellSec") or 0.0), 1),
+                    "box": item.get("box"),
+                }
+                for item in (detail.get("longStayVehicles") or [])[:5]
+            ],
             "inferMs": round(self._last_infer_ms, 1),
             "image": img_b64,
         })
+        max_dwell = float(detail.get("maxDwellSec") or 0.0)
+        dwell_note = f"  最久停 {max_dwell:.0f}s" if max_dwell > 0 else ""
         log(self.cam_id, f"{detail['status']}  车 {int(detail['cnt'])}  "
-                         f"停 {detail['ratio'] * 100:.0f}%  推理 {self._last_infer_ms:.0f}ms")
+                         f"停 {detail['ratio'] * 100:.0f}%{dwell_note}  推理 {self._last_infer_ms:.0f}ms")
 
     def run(self):
         src = None
@@ -548,6 +564,9 @@ class CameraWorker(threading.Thread):
                         "carCount": int(detail["cnt"]),
                         "stopRatio": round(float(detail["ratio"]), 3),
                         "stopped": int(detail["stopped"]),
+                        "maxDwellSec": detail.get("maxDwellSec"),
+                        "longStayCount": detail.get("longStayCount"),
+                        "longStayVehicles": detail.get("longStayVehicles"),
                         "inRoiSkipped": int(detail.get("inRoiSkipped", 0)),
                         "tracked": int(detail["tracked"]),
                         "trackedInRoi": int(detail.get("trackedInRoi", 0)),

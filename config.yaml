@@ -18,7 +18,7 @@ model:
 
 runtime:
   pushInterval: 3          # 上报间隔(秒)
-  frameInterval: 0.25       # 抽帧间隔(秒)：0.5 秒/帧 → 实时预览约 2fps；再快受 CPU 限制
+  frameInterval: 1       # 抽帧间隔(秒)：0.5 秒/帧 → 实时预览约 2fps；再快受 CPU 限制
   imgQuality: 70
   drawOverlay: false        # 是否把检测框/状态画进上报图
   tracker: "bytetrack.yaml"
@@ -54,7 +54,9 @@ cameras:
       slowCount: 3
       smoothN: 3
       stopSpeed: 16
-      stopRatio: 0.4
+      stopRatio: 0.8
+      staySeconds: 60
+      stopCount: 5
     # src: "rtsp://user:pwd@192.168.1.11:554/stream"
     # 高速机位车少、速度快，判定口径完全不同 → 单独一套
 
@@ -75,3 +77,7 @@ congestion:
   jamSpeed: 8.0            # avgSpeed 模式：平均速度 <= 该值判拥堵（像素/秒）
   slowSpeed: 15.0          # avgSpeed 模式：平均速度 < 该值判缓行（像素/秒）
   smoothN: 5               # 状态平滑窗口(帧)
+  staySeconds: 60          # 长时间停留阈值(秒)：同一辆车静止超过该时长记入 longStayVehicles 上报；只作证据，不改变拥堵状态；0 = 不判定
+  dwellMovePx: 8           # 停留容忍半径(像素)：框中心在半径内抖动不算移动；实际半径取 max(该值, 框宽×5%)
+  dwellConfirmFrames: 3    # 连续多少帧超出容忍半径才确认开走并重置停留计时（防单帧抖动清零）
+  dwellMissingSec: 2.0     # 跟踪目标漏检/遮挡不超过该秒数，重新出现后继续原停留计时
